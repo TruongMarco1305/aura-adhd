@@ -7,7 +7,7 @@ edition = "2021"
 shared = { path = "../shared" }
 axum = "0.8"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "net"] }
-sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "sqlite", "migrate", "macros"] }
+sqlx = { version = "0.8", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "migrate", "macros"] }
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] } # enables OsRng for salts
 uuid = { version = "1", features = ["v4"] }

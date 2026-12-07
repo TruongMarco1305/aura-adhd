@@ -20,6 +20,8 @@ pub struct Draft {
     /// Last unsaved change was a drag (S6-15 says "Đã đổi thứ tự").
     pub reordered: bool,
     pub just_saved: bool,
+    /// The saved list is on this device only; the server has not received it yet.
+    pub pending: bool,
 }
 
 pub fn use_draft() -> Signal<Draft> {
@@ -62,7 +64,9 @@ pub async fn save(mut draft: Signal<Draft>) -> Result<(), ApiError> {
     let d = draft.peek().clone();
     let Some(period) = d.period else { return Ok(()) };
     let list = api::put_routine(&d.token, period, &d.list).await?;
+    let pending = api::routine_pending().await;
     let mut w = draft.write();
+    w.pending = pending;
     w.list = list;
     w.dirty = false;
     w.reordered = false;
@@ -139,6 +143,9 @@ pub fn ParentSchedule() -> Element {
                     img { src: POBI_HAPPY, alt: "" }
                     h2 { "Đã cập nhật thời gian biểu" }
                     p { "Các hoạt động và từng bước nhỏ đã được lưu. Bé có thể bắt đầu theo thời gian biểu mới." }
+                    if d.pending {
+                        p { class: "hint", role: "status", "Đã lưu trên máy. Chưa có mạng nên sẽ tự đồng bộ lên máy chủ khi kết nối lại." }
+                    }
                     button { class: "link center", onclick: move |_| draft.write().just_saved = false, "Tiếp tục chỉnh sửa" }
                 }
             }

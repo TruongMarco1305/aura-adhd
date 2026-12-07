@@ -4,7 +4,7 @@ use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
 use shared::{EventKind, WeeklyMetric, WeeklyReport};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 const DAY: i64 = 86_400;
 /// Fewer finished activities than this in a week is "not enough data".
@@ -18,7 +18,7 @@ pub struct Tz {
     tz: Option<i64>,
 }
 
-pub async fn weekly(State(db): State<SqlitePool>, user: AuthUser, Query(q): Query<Tz>) -> Result<Json<WeeklyReport>, ApiError> {
+pub async fn weekly(State(db): State<PgPool>, user: AuthUser, Query(q): Query<Tz>) -> Result<Json<WeeklyReport>, ApiError> {
     let tz = q.tz.unwrap_or(0);
     if !(-840..=840).contains(&tz) {
         return Err(bad_request("Múi giờ không hợp lệ"));
@@ -26,7 +26,7 @@ pub async fn weekly(State(db): State<SqlitePool>, user: AuthUser, Query(q): Quer
     let now: i64 = sqlx::query_scalar("SELECT unixepoch()").fetch_one(&db).await?;
     let kinds = TRACKED.map(EventKind::as_str);
     let events: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT kind, created_at FROM events WHERE user_id = ? AND created_at >= ? AND kind IN (?, ?, ?, ?, ?)",
+        "SELECT kind, created_at FROM events WHERE user_id = $1 AND created_at >= $2 AND kind IN ($3, $4, $5, $6, $7)",
     )
     .bind(user.id)
     .bind(now - 9 * DAY) // a little more than 7 days covers every timezone's window

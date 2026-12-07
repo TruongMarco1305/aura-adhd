@@ -68,7 +68,7 @@ pub fn ParentStories() -> Element {
                 label { class: "form-field",
                     span { "Bối cảnh thêm (không bắt buộc)" }
                     textarea { class: "box area", value: "{context}", maxlength: "300", rows: "3",
-                        placeholder: "Ví dụ: Hôm nay bé cùng bố mẹ đến phòng khám.", oninput: move |e| context.set(e.value()) }
+                        placeholder: "Ví dụ: Hôm nay bé cùng bố mẹ đến phòng khám. (Đừng ghi tên thật hay số điện thoại.)", oninput: move |e| context.set(e.value()) }
                 }
             }
             if busy() {
@@ -139,7 +139,7 @@ pub fn StoryEdit(id: i64) -> Element {
     let Some(s) = story() else {
         return rsx! {
             ParentShell { title: "Truyện cho bé", subtitle: SUBTITLE, tab: 1,
-                action: rsx! { button { class: "btn-outline block", onclick: move |_| nav.go_back(), "Quay lại" } },
+                action: rsx! { button { class: "btn-outline block", onclick: move |_| { nav.replace(Route::Home {}); }, "Quay lại" } },
                 if let Some(msg) = error() { p { class: "form-error", role: "alert", "{msg}" } } else { Loading {} }
             }
         };

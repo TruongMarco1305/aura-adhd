@@ -20,7 +20,7 @@ pub fn ParentShell(title: String, subtitle: String, tab: usize, action: Element,
         div { class: "screen",
             div { class: "screen-body parent",
                 header { class: "gate-bar",
-                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| nav.go_back(),
+                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| { nav.replace(Route::Home {}); },
                         Icon { src: ICON_BACK, size: 20 }
                     }
                     span { class: "area-label", "AURA · Phụ huynh" }
@@ -43,7 +43,16 @@ pub fn ParentShell(title: String, subtitle: String, tab: usize, action: Element,
                 }
                 nav { class: "parent-tabs",
                     for (i, (label, to)) in TABS.into_iter().enumerate() {
-                        Link { class: if i == tab { "active" } else { "" }, to, "{label}" }
+                        // Switching tabs replaces the entry, so Back leaves the parent area instead of stepping through the tabs.
+                        Link { class: if i == tab { "active" } else { "" }, to: to.clone(),
+                            onclick: move |e: MouseEvent| {
+                                e.prevent_default();
+                                if i != tab {
+                                    nav.replace(to.clone());
+                                }
+                            },
+                            "{label}"
+                        }
                     }
                 }
                 {children}

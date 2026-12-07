@@ -119,3 +119,17 @@ async fn stories_are_private_to_each_family() {
     assert_eq!(title_list(&list), ["Đi cắt tóc cùng mẹ"]);
     assert_eq!(call(&app, "GET", "/api/v1/stories", None, None).await.0, StatusCode::UNAUTHORIZED);
 }
+
+#[tokio::test]
+async fn one_account_cannot_draft_stories_without_limit() {
+    let app = setup().await;
+    let token = register(&app).await;
+    // The sample story already counts as one of the 20.
+    for i in 0..19 {
+        let (s, _) = call(&app, "POST", "/api/v1/stories", Some(&token), Some(json!({ "topic": format!("Chuyện {i}"), "context": "" }))).await;
+        assert_eq!(s, StatusCode::CREATED, "story {i}");
+    }
+    let (s, body) = call(&app, "POST", "/api/v1/stories", Some(&token), Some(json!({ "topic": "Chuyện nữa", "context": "" }))).await;
+    assert_eq!(s, StatusCode::TOO_MANY_REQUESTS);
+    assert!(body["error"].as_str().unwrap().contains("Mai thử lại"));
+}

@@ -6,7 +6,7 @@ use shared::{SentenceType, StoryPage};
 use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_secs(5);
-const DEFAULT_MODEL: &str = "gemini-3.5-flash-lite"; // 2.5-flash is closed to new API keys
+const DEFAULT_MODEL: &str = "gemini-2.5-flash";
 const DEFAULT_URL: &str = "https://generativelanguage.googleapis.com/v1beta";
 
 /// Four to eight pages; longer stories lose a young reader.

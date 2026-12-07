@@ -3,7 +3,7 @@ use crate::{ApiError, AuthUser};
 use axum::extract::State;
 use axum::Json;
 use shared::{AacCard, AacCategory};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 type Row = (i64, String, String, String, Option<String>);
 
@@ -12,11 +12,11 @@ fn to_card((id, category, label, icon, next): Row) -> Option<AacCard> {
     Some(AacCard { id, category: AacCategory::parse(&category)?, label, icon, next })
 }
 
-pub async fn cards(State(db): State<SqlitePool>, _user: AuthUser) -> Result<Json<Vec<AacCard>>, ApiError> {
-    // group_concat keeps the subquery's order by position.
+pub async fn cards(State(db): State<PgPool>, _user: AuthUser) -> Result<Json<Vec<AacCard>>, ApiError> {
+    // string_agg orders its input by position.
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT c.id, c.category, c.label, c.icon,
-                (SELECT group_concat(next_card_id) FROM (SELECT next_card_id FROM aac_next WHERE card_id = c.id ORDER BY position))
+                (SELECT string_agg(next_card_id::text, ',' ORDER BY position) FROM aac_next WHERE card_id = c.id)
          FROM aac_cards c ORDER BY c.id",
     )
     .fetch_all(&db)

@@ -5,13 +5,29 @@ use axum::http::Request;
 use axum::Router;
 use http_body_util::BodyExt;
 pub use serde_json::{json, Value};
-use sqlx::sqlite::SqlitePoolOptions;
-use sqlx::SqlitePool;
+use sqlx::postgres::PgPoolOptions;
+use sqlx::PgPool;
 use tower::ServiceExt;
 
-pub async fn setup_with_db() -> (Router, SqlitePool) {
-    // One connection: every `sqlite::memory:` connection is its own empty database.
-    let db = SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+/// An empty, private schema in the test Postgres (`TEST_DATABASE_URL`), so tests don't see each other's rows.
+pub async fn empty_db() -> PgPool {
+    let url = std::env::var("TEST_DATABASE_URL").unwrap_or_else(|_| "postgres://postgres:postgres@127.0.0.1:5432/aura_test".into());
+    let schema = format!("t_{}", uuid::Uuid::new_v4().simple());
+    let admin = PgPoolOptions::new().max_connections(1).connect(&url).await.expect("connect to the test Postgres (set TEST_DATABASE_URL)");
+    sqlx::query(&format!("CREATE SCHEMA {schema}")).execute(&admin).await.unwrap();
+    PgPoolOptions::new()
+        .max_connections(5)
+        .after_connect(move |conn, _| {
+            let set = format!("SET search_path TO {schema}");
+            Box::pin(async move { sqlx::query(&set).execute(conn).await.map(|_| ()) })
+        })
+        .connect(&url)
+        .await
+        .unwrap()
+}
+
+pub async fn setup_with_db() -> (Router, PgPool) {
+    let db = empty_db().await;
     server::migrate(&db).await.unwrap();
     (server::app(db.clone()), db)
 }

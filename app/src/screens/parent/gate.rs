@@ -121,7 +121,7 @@ pub fn ParentGate() -> Element {
         div { class: "screen",
             div { class: "screen-body gate",
                 header { class: "gate-bar",
-                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| nav.go_back(),
+                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| { nav.replace(Route::Home {}); },
                         Icon { src: ICON_BACK, size: 20 }
                     }
                     span { class: "area-label", "AURA · Phụ huynh" }

@@ -6,9 +6,9 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use shared::{AgeBand, ApiErrorBody, AuthResp, LoginReq, Profile, RegisterReq};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
-pub fn app(db: SqlitePool) -> Router {
+pub fn app(db: PgPool) -> Router {
     let api = Router::new()
         .route("/auth/register", post(register))
         .route("/auth/login", post(login))
@@ -35,7 +35,7 @@ mod report;
 mod routine;
 mod stories;
 
-pub async fn migrate(db: &SqlitePool) -> Result<(), sqlx::migrate::MigrateError> {
+pub async fn migrate(db: &PgPool) -> Result<(), sqlx::migrate::MigrateError> {
     sqlx::migrate!().run(db).await
 }
 
@@ -51,6 +51,11 @@ const MAX_LOGIN_FAILURES: i64 = 10;
 const LOGIN_WINDOW_SECS: i64 = 15 * 60;
 /// NFR-SEC-03: a token stops working 30 days after login.
 pub const SESSION_SECS: i64 = 30 * 86_400;
+
+/// Hash checked for emails that don't exist, made with the same parameters as real ones.
+static DUMMY_HASH: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    Argon2::default().hash_password(b"aura-dummy", &SaltString::generate(&mut OsRng)).expect("hash dummy").to_string()
+});
 
 fn bad_request(msg: &'static str) -> ApiError {
     ApiError(StatusCode::BAD_REQUEST, msg)
@@ -77,17 +82,17 @@ pub struct AuthUser {
     pub token: String,
 }
 
-impl FromRequestParts<SqlitePool> for AuthUser {
+impl FromRequestParts<PgPool> for AuthUser {
     type Rejection = ApiError;
 
-    async fn from_request_parts(parts: &mut Parts, db: &SqlitePool) -> Result<Self, ApiError> {
+    async fn from_request_parts(parts: &mut Parts, db: &PgPool) -> Result<Self, ApiError> {
         let token = parts
             .headers
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .and_then(|v| v.strip_prefix("Bearer "))
             .ok_or(UNAUTHORIZED)?;
-        let id: i64 = sqlx::query_scalar("SELECT user_id FROM sessions WHERE token = ? AND created_at > unixepoch() - ?")
+        let id: i64 = sqlx::query_scalar("SELECT user_id FROM sessions WHERE token = $1 AND created_at > unixepoch() - $2")
             .bind(token)
             .bind(SESSION_SECS)
             .fetch_optional(db)
@@ -99,7 +104,7 @@ impl FromRequestParts<SqlitePool> for AuthUser {
 
 // ---------- handlers ----------
 
-async fn register(State(db): State<SqlitePool>, Json(req): Json<RegisterReq>) -> Result<(StatusCode, Json<AuthResp>), ApiError> {
+async fn register(State(db): State<PgPool>, Json(req): Json<RegisterReq>) -> Result<(StatusCode, Json<AuthResp>), ApiError> {
     let email = req.email.trim().to_string();
     let alias = req.display_alias.trim().to_string();
     if email.len() > 254 || email.split('@').filter(|p| !p.is_empty()).count() != 2 {
@@ -115,7 +120,7 @@ async fn register(State(db): State<SqlitePool>, Json(req): Json<RegisterReq>) ->
     let hash = hash_secret(req.password).await?;
 
     let id: i64 = sqlx::query_scalar(
-        "INSERT INTO users (email, password_hash, display_alias, age_band) VALUES (?, ?, ?, ?) RETURNING id",
+        "INSERT INTO users (email, password_hash, display_alias, age_band) VALUES ($1, $2, $3, $4) RETURNING id",
     )
     .bind(&email)
     .bind(&hash)
@@ -135,9 +140,9 @@ async fn register(State(db): State<SqlitePool>, Json(req): Json<RegisterReq>) ->
     Ok((StatusCode::CREATED, Json(AuthResp { token, profile })))
 }
 
-async fn login(State(db): State<SqlitePool>, Json(req): Json<LoginReq>) -> Result<Json<AuthResp>, ApiError> {
+async fn login(State(db): State<PgPool>, Json(req): Json<LoginReq>) -> Result<Json<AuthResp>, ApiError> {
     let email = req.email.trim();
-    let failures: i64 = sqlx::query_scalar("SELECT count(*) FROM login_failures WHERE email = ? AND at > unixepoch() - ?")
+    let failures: i64 = sqlx::query_scalar("SELECT count(*) FROM login_failures WHERE lower(email) = lower($1) AND at > unixepoch() - $2")
         .bind(email)
         .bind(LOGIN_WINDOW_SECS)
         .fetch_one(&db)
@@ -146,33 +151,38 @@ async fn login(State(db): State<SqlitePool>, Json(req): Json<LoginReq>) -> Resul
         return Err(TOO_MANY_LOGINS);
     }
     let row: Option<(i64, String, String, String, String)> =
-        sqlx::query_as("SELECT id, password_hash, email, display_alias, age_band FROM users WHERE email = ?")
+        sqlx::query_as("SELECT id, password_hash, email, display_alias, age_band FROM users WHERE lower(email) = lower($1)")
             .bind(email)
             .fetch_optional(&db)
             .await?;
-    // shortcut: unknown email skips hashing, so response time hints whether an email exists; add a dummy verify if that matters
+    // An unknown email costs as much time as a wrong password, so the response time doesn't reveal which emails exist.
     let ok = match &row {
         Some((_, hash, ..)) => verify_secret(req.password, hash.clone()).await,
-        None => false,
+        None => {
+            verify_secret(req.password, DUMMY_HASH.clone()).await;
+            false
+        }
     };
     let Some((id, _, email, display_alias, band)) = row.filter(|_| ok) else {
-        sqlx::query("INSERT INTO login_failures (email) VALUES (?)").bind(email).execute(&db).await?;
+        // Old rows go on every failure too, so guessing at random emails can't grow the table without end.
+        sqlx::query("DELETE FROM login_failures WHERE at <= unixepoch() - $1").bind(LOGIN_WINDOW_SECS).execute(&db).await?;
+        sqlx::query("INSERT INTO login_failures (email) VALUES ($1)").bind(email).execute(&db).await?;
         return Err(BAD_LOGIN);
     };
-    sqlx::query("DELETE FROM login_failures WHERE email = ? OR at <= unixepoch() - ?").bind(&email).bind(LOGIN_WINDOW_SECS).execute(&db).await?;
+    sqlx::query("DELETE FROM login_failures WHERE lower(email) = lower($1) OR at <= unixepoch() - $2").bind(&email).bind(LOGIN_WINDOW_SECS).execute(&db).await?;
 
     let token = new_session(&db, id).await?;
     Ok(Json(AuthResp { token, profile: profile(email, display_alias, &band) }))
 }
 
-async fn logout(State(db): State<SqlitePool>, user: AuthUser) -> Result<StatusCode, ApiError> {
-    sqlx::query("DELETE FROM sessions WHERE token = ?").bind(&user.token).execute(&db).await?;
+async fn logout(State(db): State<PgPool>, user: AuthUser) -> Result<StatusCode, ApiError> {
+    sqlx::query("DELETE FROM sessions WHERE token = $1").bind(&user.token).execute(&db).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn me(State(db): State<SqlitePool>, user: AuthUser) -> Result<Json<Profile>, ApiError> {
+async fn me(State(db): State<PgPool>, user: AuthUser) -> Result<Json<Profile>, ApiError> {
     let (email, display_alias, band): (String, String, String) =
-        sqlx::query_as("SELECT email, display_alias, age_band FROM users WHERE id = ?").bind(user.id).fetch_one(&db).await?;
+        sqlx::query_as("SELECT email, display_alias, age_band FROM users WHERE id = $1").bind(user.id).fetch_one(&db).await?;
     Ok(Json(profile(email, display_alias, &band)))
 }
 
@@ -203,9 +213,9 @@ async fn verify_secret(secret: String, hash: String) -> bool {
     .expect("verify task panicked")
 }
 
-async fn new_session(db: &SqlitePool, user_id: i64) -> Result<String, ApiError> {
+async fn new_session(db: &PgPool, user_id: i64) -> Result<String, ApiError> {
     let token = uuid::Uuid::new_v4().simple().to_string();
-    sqlx::query("INSERT INTO sessions (token, user_id) VALUES (?, ?)")
+    sqlx::query("INSERT INTO sessions (token, user_id) VALUES ($1, $2)")
         .bind(&token)
         .bind(user_id)
         .execute(db)

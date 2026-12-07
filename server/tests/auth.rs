@@ -109,7 +109,7 @@ async fn sessions_expire_after_thirty_days() {
 #[tokio::test]
 async fn old_accounts_keep_working_after_the_privacy_migration() {
     // A database from before migration 0008, with a real name and an exact age.
-    let db = sqlx::sqlite::SqlitePoolOptions::new().max_connections(1).connect("sqlite::memory:").await.unwrap();
+    let db = empty_db().await;
     let migrator = sqlx::migrate!();
     for m in migrator.iter().filter(|m| m.version < 8) {
         sqlx::raw_sql(&m.sql).execute(&db).await.unwrap();
@@ -123,6 +123,16 @@ async fn old_accounts_keep_working_after_the_privacy_migration() {
     }
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT display_alias, age_band FROM users ORDER BY id").fetch_all(&db).await.unwrap();
     assert_eq!(rows, [("Bin".into(), "BAND_3_5".into()), ("Na".into(), "BAND_6_10".into())]);
-    let cols: Vec<String> = sqlx::query_scalar("SELECT name FROM pragma_table_info('users')").fetch_all(&db).await.unwrap();
+    let cols: Vec<String> = sqlx::query_scalar("SELECT column_name::text FROM information_schema.columns WHERE table_schema = current_schema() AND table_name = 'users'").fetch_all(&db).await.unwrap();
     assert!(!cols.iter().any(|c| c == "child_age" || c == "child_name"), "{cols:?}");
+}
+
+#[tokio::test]
+async fn failed_logins_clear_out_old_rows_and_unknown_emails_still_fail() {
+    let (app, db) = setup_with_db().await;
+    sqlx::query("INSERT INTO login_failures (email, at) VALUES ('old@aura.test', unixepoch() - 7200)").execute(&db).await.unwrap();
+    let (s, _) = call(&app, "POST", "/api/v1/auth/login", None, Some(json!({ "email": "nobody@aura.test", "password": "matkhau123" }))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+    let emails: Vec<String> = sqlx::query_scalar("SELECT email FROM login_failures").fetch_all(&db).await.unwrap();
+    assert_eq!(emails, ["nobody@aura.test"]);
 }

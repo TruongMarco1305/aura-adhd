@@ -17,6 +17,9 @@ uuid = { version = "1", features = ["v4"] }
 argon2 = "0.5"
 password-hash = { version = "0.5", features = ["getrandom"] }
 
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt"] }
+
 [features]
 default = ["mobile"]
 mobile = ["dioxus/mobile"]

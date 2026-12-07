@@ -51,6 +51,12 @@ pub async fn cache_put(key: &str, json: &str) {
     }
 }
 
+pub async fn cache_remove(key: &str) {
+    if let Some(db) = db().await {
+        let _ = sqlx::query("DELETE FROM cache WHERE key = ?").bind(key).execute(db).await;
+    }
+}
+
 /// Learned bigram counts: (prev card, next card) → times said.
 pub async fn aac_pairs() -> std::collections::HashMap<(i64, i64), u32> {
     let Some(db) = db().await else { return Default::default() };

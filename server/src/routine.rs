@@ -4,20 +4,20 @@ use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
 use shared::{Activity, Period, Step, ACTIVITY_ICONS};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 #[derive(Deserialize)]
 pub struct PeriodQuery {
     period: Period,
 }
 
-pub async fn get(State(db): State<SqlitePool>, user: AuthUser, Query(q): Query<PeriodQuery>) -> Result<Json<Vec<Activity>>, ApiError> {
+pub async fn get(State(db): State<PgPool>, user: AuthUser, Query(q): Query<PeriodQuery>) -> Result<Json<Vec<Activity>>, ApiError> {
     Ok(Json(load(&db, user.id, q.period).await?))
 }
 
 /// Replaces the whole list for one period (add, edit, delete and reorder in one save).
 pub async fn put(
-    State(db): State<SqlitePool>,
+    State(db): State<PgPool>,
     user: AuthUser,
     Query(q): Query<PeriodQuery>,
     Json(list): Json<Vec<Activity>>,
@@ -27,9 +27,9 @@ pub async fn put(
     Ok(Json(load(&db, user.id, q.period).await?))
 }
 
-pub async fn load(db: &SqlitePool, user_id: i64, period: Period) -> Result<Vec<Activity>, ApiError> {
+pub async fn load(db: &PgPool, user_id: i64, period: Period) -> Result<Vec<Activity>, ApiError> {
     let rows: Vec<(i64, String, String, String, String)> = sqlx::query_as(
-        "SELECT id, name, start_time, icon, note FROM activities WHERE user_id = ? AND period = ? ORDER BY position",
+        "SELECT id, name, start_time, icon, note FROM activities WHERE user_id = $1 AND period = $2 ORDER BY position",
     )
     .bind(user_id)
     .bind(period.as_str())
@@ -39,7 +39,7 @@ pub async fn load(db: &SqlitePool, user_id: i64, period: Period) -> Result<Vec<A
     let mut list = Vec::with_capacity(rows.len());
     for (id, name, start_time, icon, note) in rows {
         let steps: Vec<(String, String, i64)> =
-            sqlx::query_as("SELECT title, description, duration_secs FROM steps WHERE activity_id = ? ORDER BY position")
+            sqlx::query_as("SELECT title, description, duration_secs FROM steps WHERE activity_id = $1 ORDER BY position")
                 .bind(id)
                 .fetch_all(db)
                 .await?;
@@ -52,17 +52,17 @@ pub async fn load(db: &SqlitePool, user_id: i64, period: Period) -> Result<Vec<A
     Ok(list)
 }
 
-async fn save(db: &SqlitePool, user_id: i64, period: Period, list: &[Activity]) -> Result<(), ApiError> {
+async fn save(db: &PgPool, user_id: i64, period: Period, list: &[Activity]) -> Result<(), ApiError> {
     let mut tx = db.begin().await?;
     // Steps go with their activity (ON DELETE CASCADE).
-    sqlx::query("DELETE FROM activities WHERE user_id = ? AND period = ?")
+    sqlx::query("DELETE FROM activities WHERE user_id = $1 AND period = $2")
         .bind(user_id)
         .bind(period.as_str())
         .execute(&mut *tx)
         .await?;
     for (pos, a) in list.iter().enumerate() {
         let id: i64 = sqlx::query_scalar(
-            "INSERT INTO activities (user_id, period, position, name, start_time, icon, note) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+            "INSERT INTO activities (user_id, period, position, name, start_time, icon, note) VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING id",
         )
         .bind(user_id)
         .bind(period.as_str())
@@ -74,7 +74,7 @@ async fn save(db: &SqlitePool, user_id: i64, period: Period, list: &[Activity]) 
         .fetch_one(&mut *tx)
         .await?;
         for (spos, s) in a.steps.iter().enumerate() {
-            sqlx::query("INSERT INTO steps (activity_id, position, title, description, duration_secs) VALUES (?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO steps (activity_id, position, title, description, duration_secs) VALUES ($1, $2, $3, $4, $5)")
                 .bind(id)
                 .bind(spos as i64)
                 .bind(s.title.trim())
@@ -131,7 +131,7 @@ fn validate(list: &[Activity]) -> Result<(), ApiError> {
 }
 
 /// Sample routine from the design, given to every new account.
-pub async fn seed(db: &SqlitePool, user_id: i64) -> Result<(), ApiError> {
+pub async fn seed(db: &PgPool, user_id: i64) -> Result<(), ApiError> {
     for period in Period::ALL {
         save(db, user_id, period, &default_routine(period)).await?;
     }

@@ -14,3 +14,15 @@ microphone = { description = "AURA dùng micro để bé thổi bóng trong Góc
 [android.permissions]
 "android.permission.MODIFY_AUDIO_SETTINGS" = { description = "Cần để mở micro trong Góc Bình Yên." }
 "android.permission.VIBRATE" = { description = "Rung nhẹ khi bé chạm thẻ thứ 5 trong Giao tiếp." }
+
+# Android 11+ hides other apps from this one unless the manifest says what it looks for. Without this the app
+# cannot bind to a speech engine and reading aloud fails ("not bound to TTS engine").
+[android.raw]
+manifest = """
+<queries>
+    <package android:name="com.google.android.tts" />
+    <intent>
+        <action android:name="android.intent.action.TTS_SERVICE" />
+    </intent>
+</queries>
+"""

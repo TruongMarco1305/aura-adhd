@@ -121,6 +121,16 @@ async fn listen(mut level: Signal<f64>, mut mic_ok: Signal<bool>) {
     }
 }
 
+/// Five-point star, drawn as SVG so it stays sharp at any size.
+#[component]
+fn StarShape(class: String) -> Element {
+    rsx! {
+        svg { class: "{class}", view_box: "0 0 24 24", "aria-hidden": "true",
+            polygon { points: "12,1.8 15.1,8.4 22.3,9.3 17,14.2 18.5,21.3 12,17.7 5.5,21.3 7,14.2 1.7,9.3 8.9,8.4" }
+        }
+    }
+}
+
 #[component]
 pub fn Calm() -> Element {
     let auth = use_auth();
@@ -235,8 +245,21 @@ pub fn Calm() -> Element {
                     p { "Pobi: “{caption}”" }
                 }
                 div { class: "bubble-stage",
-                    div { class: if popping { "big-bubble pop" } else { "big-bubble" }, style: "--s: {s.bubble()}",
-                        role: "img", "aria-label": "Quả bóng" }
+                    if s.done() {
+                        // All three bubbles are popped: the last star stays.
+                        StarShape { class: "star rest" }
+                    } else {
+                        div { class: if popping { "big-bubble pop" } else { "big-bubble" }, style: "--s: {s.bubble()}",
+                            role: "img", "aria-label": "Quả bóng" }
+                    }
+                    if popping {
+                        // The bubble bursts: a ring spreads, droplets fly out and a star rises from where it was.
+                        span { class: "pop-ring" }
+                        for i in 0..6 {
+                            span { class: "pop-drop", style: "--a: {i * 60}deg", key: "{i}" }
+                        }
+                        StarShape { class: "star rise" }
+                    }
                 }
                 section { class: "calm-panel", role: "status",
                     div { class: "calm-title",

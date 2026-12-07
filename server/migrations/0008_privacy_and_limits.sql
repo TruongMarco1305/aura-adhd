@@ -7,7 +7,7 @@ ALTER TABLE users DROP COLUMN child_age;
 
 -- NFR-SEC-03 rate limit: failed logins per email in the last 15 minutes.
 CREATE TABLE login_failures (
-    email TEXT NOT NULL COLLATE NOCASE,
-    at    INTEGER NOT NULL DEFAULT (unixepoch())
+    email TEXT NOT NULL,
+    at    BIGINT NOT NULL DEFAULT unixepoch()
 );
-CREATE INDEX login_failures_by_email ON login_failures(email, at);
+CREATE INDEX login_failures_by_email ON login_failures(lower(email), at);

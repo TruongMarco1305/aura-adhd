@@ -169,19 +169,40 @@ pub fn ambient(kind: Option<&str>) {
 pub async fn speak(text: &str) -> Spoken {
     let mut eval = document::eval(
         &r#"const text = await dioxus.recv();
+        // Android's WebView has no speechSynthesis, so MainActivity.kt offers the phone's own speech engine as AuraTts.
+        console.log('AURA tts: AuraTts bridge=' + !!window.AuraTts + ' speechSynthesis=' + !!window.speechSynthesis);
+        if (window.AuraTts) {
+            const r = AuraTts.speak(text, TTS_VOLUME);
+            console.log('AURA tts: AuraTts answered ' + r);
+            dioxus.send([r === 'vi', r === 'vi' || r === 'other']);
+            return;
+        }
         if (!window.speechSynthesis) { dioxus.send([false, false]); return; }
-        const voices = speechSynthesis.getVoices();
+        // Phones load their voices a moment after the page does, so wait briefly for them.
+        let voices = speechSynthesis.getVoices();
+        if (voices.length === 0) {
+            await new Promise(r => {
+                speechSynthesis.onvoiceschanged = r;
+                setTimeout(r, 1500);
+            });
+            voices = speechSynthesis.getVoices();
+        }
         const vi = voices.find(v => v.lang.replace('_', '-').toLowerCase().startsWith('vi'));
         const u = new SpeechSynthesisUtterance(text);
         const asked = performance.now();
-        u.onstart = () => window.__auraMark && window.__auraMark('tts-start', performance.now() - asked);
+        // The speech engine can take a second or two to start on a phone, so wait for it to say so.
+        const started = new Promise(r => {
+            u.onstart = () => { window.__auraMark && window.__auraMark('tts-start', performance.now() - asked); r(true); };
+            u.onerror = () => r(false);
+            setTimeout(() => r(speechSynthesis.speaking), 3000);
+        });
         u.lang = 'vi-VN';
         u.volume = TTS_VOLUME;
         if (vi) u.voice = vi;
         speechSynthesis.cancel();
+        speechSynthesis.resume();
         speechSynthesis.speak(u);
-        await new Promise(r => setTimeout(r, 400));
-        dioxus.send([voices.length === 0 || !!vi, speechSynthesis.speaking || speechSynthesis.pending]);"#
+        dioxus.send([voices.length === 0 || !!vi, await started]);"#
             .replace("TTS_VOLUME", &MAX_GAIN.to_string()),
     );
     let _ = eval.send(text.to_string());
@@ -205,7 +226,10 @@ pub fn start_mic() -> document::Eval {
             if (ctx) ctx.close();
         };
         try {
-            stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+            stream = await navigator.mediaDevices.getUserMedia({
+                // The phone's voice filters treat breath as noise and remove it, so the bubble barely reacts. Ask for the raw signal.
+                audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+            });
             if (window.__micStop) { cleanup(); return; }
             ctx = new (window.AudioContext || window.webkitAudioContext)();
             document.addEventListener('pointerdown', () => ctx.resume(), { once: true });

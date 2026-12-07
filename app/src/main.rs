@@ -53,6 +53,24 @@ pub enum Route {
     ParentReport {},
 }
 
+impl Route {
+    /// The PIN gate and every screen behind it. Back from these goes Home, not to the screen visited before.
+    pub fn in_parent_area(&self) -> bool {
+        matches!(
+            self,
+            Route::ParentGate {}
+                | Route::ParentSchedule {}
+                | Route::ActivityNew {}
+                | Route::ActivityEdit { .. }
+                | Route::ActivitySteps { .. }
+                | Route::ActivityPreview { .. }
+                | Route::ParentStories {}
+                | Route::StoryEdit { .. }
+                | Route::ParentReport {}
+        )
+    }
+}
+
 fn main() {
     dioxus::launch(App);
 }
@@ -66,9 +84,15 @@ fn App() -> Element {
     use_future(move || auth::restore(auth));
     // Background sync (REQ-08): events recorded offline reach the server once it is reachable again.
     use_future(move || async move {
+        let mut round = 0u32;
         loop {
             if let Some(s) = auth::session(auth) {
                 api::sync(&s.token).await;
+                // First pass right after sign-in, then every 5 minutes: new approved stories reach the device.
+                if round % 10 == 0 {
+                    api::prefetch_stories(&s.token).await;
+                }
+                round += 1;
             }
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
@@ -102,8 +126,11 @@ fn App() -> Element {
 fn BackBridge() -> Element {
     let nav = navigator();
     // Reading the route re-renders this on every screen change; the history itself isn't reactive.
-    let _route = use_route::<Route>();
-    let can_go_back = nav.can_go_back();
+    let route = use_route::<Route>();
+    let mut current = use_signal(|| route.clone());
+    use_effect(use_reactive!(|route| current.set(route)));
+    // Inside the parent area Back always leaves it, for Home; elsewhere it follows the history.
+    let can_go_back = route.in_parent_area() || (route != Route::Home {} && nav.can_go_back());
     // The page answers the native side's question "can you go back?" from this flag.
     use_effect(use_reactive!(|can_go_back| {
         document::eval(&format!("window.__auraCanBack = {can_go_back}"));
@@ -118,7 +145,11 @@ fn BackBridge() -> Element {
             await new Promise(() => {});"#,
         );
         while back.recv::<String>().await.is_ok() {
-            nav.go_back();
+            if current.peek().in_parent_area() {
+                nav.replace(Route::Home {});
+            } else {
+                nav.go_back();
+            }
         }
     });
     rsx! { Outlet::<Route> {} }

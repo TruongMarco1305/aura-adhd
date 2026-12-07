@@ -557,8 +557,8 @@ p { font-size: var(--p); color: var(--text-2); }
   background: linear-gradient(#f3c768, #e2a33f);
   transition: height 1s linear; /* tracks a value updated every second: easing each update would pulse */
 }
-.jar-shine { position: absolute; left: 12px; top: 24px; width: 5px; height: 48px; border-radius: 3px; background: rgba(255, 255, 255, .8); }
-.bubble { position: absolute; border-radius: 50%; background: rgba(255, 255, 255, .6); }
+.jar-shine { position: absolute; left: 12px; top: 24px; width: 5px; height: 48px; border-radius: 3px; background: rgba(248, 246, 242, .8); }
+.bubble { position: absolute; border-radius: 50%; background: rgba(248, 246, 242, .6); }
 .bubble.one { left: 64px; bottom: 90px; width: 10px; height: 10px; }
 .bubble.two { left: 32px; bottom: 110px; width: 6px; height: 6px; }
 @media (prefers-reduced-motion: reduce) { .jar-honey { transition: none; } }
@@ -602,14 +602,40 @@ p { font-size: var(--p); color: var(--text-2); }
 .bubble-stage { display: grid; place-items: center; width: 192px; height: 192px; }
 .big-bubble {
   width: 192px; height: 192px; border-radius: 50%;
-  background: radial-gradient(circle at 32% 30%, #fff 0, var(--rose-light) 30%, var(--rose) 100%);
+  background: radial-gradient(circle at 32% 30%, var(--ivory-light) 0, var(--rose-light) 30%, var(--rose) 100%);
   box-shadow: inset -8px -10px 24px rgba(116, 94, 84, .18);
   transform: scale(var(--s, .5));
   transition: transform .1s linear; /* follows the breath every 100 ms */
 }
-.big-bubble.pop { animation: pop .7s var(--ease) forwards; }
-@keyframes pop { 0% { transform: scale(1); opacity: 1; } 60% { transform: scale(1.25); opacity: .6; } 100% { transform: scale(1.4); opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .big-bubble { transition: none; } .big-bubble.pop { animation: none; opacity: .3; } }
+/* The bubble bursts quickly, then a star rises out of it and settles above the middle. */
+.bubble-stage { position: relative; }
+.big-bubble.pop { animation: burst .4s var(--ease) forwards; }
+@keyframes burst { 0% { transform: scale(1); opacity: 1; } 35% { transform: scale(1.12); opacity: .9; } 100% { transform: scale(1.35); opacity: 0; } }
+.pop-ring, .pop-drop, .star { position: absolute; left: 50%; top: 50%; pointer-events: none; }
+.pop-ring { width: 192px; height: 192px; margin: -96px 0 0 -96px; border-radius: 50%; border: 3px solid var(--rose);
+  opacity: 0; animation: ring .6s var(--ease) .05s forwards; }
+@keyframes ring { 0% { transform: scale(.6); opacity: .8; } 100% { transform: scale(1.5); opacity: 0; } }
+.pop-drop { width: 12px; height: 12px; margin: -6px 0 0 -6px; border-radius: 50%; background: var(--rose-light); opacity: 0;
+  animation: drop .6s var(--ease) forwards; }
+@keyframes drop { 0% { transform: rotate(var(--a)) translateY(-40px) scale(1); opacity: 1; } 100% { transform: rotate(var(--a)) translateY(-104px) scale(.3); opacity: 0; } }
+.star { width: 96px; height: 96px; margin: -48px 0 0 -48px; fill: #e8b04f; stroke: #c98f2e; stroke-width: 1; stroke-linejoin: round;
+  filter: drop-shadow(0 4px 10px rgba(232, 176, 79, .55)); }
+.star.rise { opacity: 0; animation: star-rise 1.6s var(--ease) .2s forwards; }
+@keyframes star-rise {
+  0% { transform: translateY(0) scale(.2) rotate(-40deg); opacity: 0; }
+  30% { transform: translateY(-34px) scale(1.25) rotate(8deg); opacity: 1; }
+  50% { transform: translateY(-44px) scale(1) rotate(0); opacity: 1; }
+  85% { transform: translateY(-52px) scale(1.05) rotate(0); opacity: 1; }
+  100% { transform: translateY(-60px) scale(1.05) rotate(0); opacity: 0; }
+}
+.star.rest { animation: star-twinkle 2.4s ease-in-out infinite; }
+@keyframes star-twinkle { 50% { transform: scale(1.1) rotate(6deg); } }
+@media (prefers-reduced-motion: reduce) {
+  .big-bubble { transition: none; } .big-bubble.pop { animation: none; opacity: 0; }
+  .pop-ring, .pop-drop { display: none; }
+  .star.rise { animation: none; opacity: 1; transform: translateY(-44px); }
+  .star.rest { animation: none; }
+}
 .calm-panel { width: 100%; padding: 12px 16px; border-radius: 16px; background: var(--ivory-light); border: 1px solid var(--stone); }
 .calm-title { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--primary); }
 .calm-title h3 { font-size: 15px; font-weight: 700; color: var(--text); }

@@ -5,7 +5,7 @@ use axum::http::StatusCode;
 use axum::Json;
 use serde::Deserialize;
 use shared::{NewStory, SentenceType, Story, StoryPage, StoryStatus, StorySummary, UpdateStory};
-use sqlx::SqlitePool;
+use sqlx::PgPool;
 
 const NOT_FOUND: ApiError = ApiError(StatusCode::NOT_FOUND, "Không tìm thấy truyện");
 
@@ -14,7 +14,7 @@ pub struct ListQuery {
     status: Option<String>,
 }
 
-pub async fn list(State(db): State<SqlitePool>, user: AuthUser, Query(q): Query<ListQuery>) -> Result<Json<Vec<StorySummary>>, ApiError> {
+pub async fn list(State(db): State<PgPool>, user: AuthUser, Query(q): Query<ListQuery>) -> Result<Json<Vec<StorySummary>>, ApiError> {
     let status = match q.status.as_deref() {
         None => None,
         Some(s) => Some(StoryStatus::parse(s).ok_or_else(|| bad_request("Trạng thái truyện không hợp lệ"))?.as_str()),
@@ -23,10 +23,9 @@ pub async fn list(State(db): State<SqlitePool>, user: AuthUser, Query(q): Query<
         "SELECT s.id, s.title, s.status,
                 (SELECT count(*) FROM story_pages p WHERE p.story_id = s.id),
                 EXISTS(SELECT 1 FROM events e WHERE e.user_id = s.user_id AND e.kind = 'story_read' AND e.detail = CAST(s.id AS TEXT))
-         FROM stories s WHERE s.user_id = ? AND (? IS NULL OR s.status = ?) ORDER BY s.id",
+         FROM stories s WHERE s.user_id = $1 AND ($2::text IS NULL OR s.status = $2) ORDER BY s.id",
     )
     .bind(user.id)
-    .bind(status)
     .bind(status)
     .fetch_all(&db)
     .await?;
@@ -39,11 +38,14 @@ pub async fn list(State(db): State<SqlitePool>, user: AuthUser, Query(q): Query<
     Ok(Json(list))
 }
 
-pub async fn get(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path<i64>) -> Result<Json<Story>, ApiError> {
+pub async fn get(State(db): State<PgPool>, user: AuthUser, Path(id): Path<i64>) -> Result<Json<Story>, ApiError> {
     Ok(Json(load(&db, user.id, id).await?.ok_or(NOT_FOUND)?))
 }
 
-pub async fn create(State(db): State<SqlitePool>, user: AuthUser, Json(req): Json<NewStory>) -> Result<(StatusCode, Json<Story>), ApiError> {
+/// Stories one account may create in 24 hours (the sample story counts as one).
+const MAX_STORIES_PER_DAY: i64 = 20;
+
+pub async fn create(State(db): State<PgPool>, user: AuthUser, Json(req): Json<NewStory>) -> Result<(StatusCode, Json<Story>), ApiError> {
     let topic = req.topic.trim();
     let context = req.context.trim();
     if !(1..=80).contains(&topic.chars().count()) {
@@ -52,7 +54,15 @@ pub async fn create(State(db): State<SqlitePool>, user: AuthUser, Json(req): Jso
     if context.chars().count() > 300 {
         return Err(bad_request("Bối cảnh tối đa 300 ký tự"));
     }
-    let alias: String = sqlx::query_scalar("SELECT display_alias FROM users WHERE id = ?").bind(user.id).fetch_one(&db).await?;
+    // Each draft can cost a Gemini call, so one account can't make unlimited ones.
+    let recent: i64 = sqlx::query_scalar("SELECT count(*) FROM stories WHERE user_id = $1 AND created_at > unixepoch() - 86400")
+        .bind(user.id)
+        .fetch_one(&db)
+        .await?;
+    if recent >= MAX_STORIES_PER_DAY {
+        return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, "Hôm nay bạn đã tạo nhiều truyện rồi. Mai thử lại nhé."));
+    }
+    let alias: String = sqlx::query_scalar("SELECT display_alias FROM users WHERE id = $1").bind(user.id).fetch_one(&db).await?;
     let pages = crate::draft::draft(topic, context, &alias).await;
     let id = insert(&db, user.id, topic, context, StoryStatus::Pending, pages).await?;
     let story = load(&db, user.id, id).await?.ok_or(NOT_FOUND)?;
@@ -60,7 +70,7 @@ pub async fn create(State(db): State<SqlitePool>, user: AuthUser, Json(req): Jso
 }
 
 /// Edits a draft; an approved story is what the child reads, so it is locked.
-pub async fn update(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path<i64>, Json(req): Json<UpdateStory>) -> Result<Json<Story>, ApiError> {
+pub async fn update(State(db): State<PgPool>, user: AuthUser, Path(id): Path<i64>, Json(req): Json<UpdateStory>) -> Result<Json<Story>, ApiError> {
     let title = req.title.trim();
     if !(1..=80).contains(&title.chars().count()) {
         return Err(bad_request("Tên truyện cần từ 1 đến 80 ký tự"));
@@ -74,7 +84,7 @@ pub async fn update(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path
     }
 
     let mut tx = db.begin().await?;
-    let status: Option<String> = sqlx::query_scalar("SELECT status FROM stories WHERE id = ? AND user_id = ?")
+    let status: Option<String> = sqlx::query_scalar("SELECT status FROM stories WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(user.id)
         .fetch_optional(&mut *tx)
@@ -84,9 +94,9 @@ pub async fn update(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path
         Some(StoryStatus::Approved) => return Err(ApiError(StatusCode::CONFLICT, "Truyện đã duyệt, không sửa được nữa")),
         Some(StoryStatus::Pending) => {}
     }
-    sqlx::query("UPDATE stories SET title = ? WHERE id = ?").bind(title).bind(id).execute(&mut *tx).await?;
+    sqlx::query("UPDATE stories SET title = $1 WHERE id = $2").bind(title).bind(id).execute(&mut *tx).await?;
     for (pos, page) in req.pages.iter().enumerate() {
-        sqlx::query("UPDATE story_pages SET text = ? WHERE story_id = ? AND position = ?")
+        sqlx::query("UPDATE story_pages SET text = $1 WHERE story_id = $2 AND position = $3")
             .bind(page.text.trim())
             .bind(id)
             .bind(pos as i64)
@@ -97,8 +107,8 @@ pub async fn update(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path
     Ok(Json(load(&db, user.id, id).await?.ok_or(NOT_FOUND)?))
 }
 
-pub async fn approve(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path<i64>) -> Result<Json<Story>, ApiError> {
-    let done = sqlx::query("UPDATE stories SET status = 'approved' WHERE id = ? AND user_id = ?")
+pub async fn approve(State(db): State<PgPool>, user: AuthUser, Path(id): Path<i64>) -> Result<Json<Story>, ApiError> {
+    let done = sqlx::query("UPDATE stories SET status = 'approved' WHERE id = $1 AND user_id = $2")
         .bind(id)
         .bind(user.id)
         .execute(&db)
@@ -110,8 +120,8 @@ pub async fn approve(State(db): State<SqlitePool>, user: AuthUser, Path(id): Pat
 }
 
 /// Throws away a draft; approved stories stay.
-pub async fn delete(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
-    let done = sqlx::query("DELETE FROM stories WHERE id = ? AND user_id = ? AND status = 'pending'")
+pub async fn delete(State(db): State<PgPool>, user: AuthUser, Path(id): Path<i64>) -> Result<StatusCode, ApiError> {
+    let done = sqlx::query("DELETE FROM stories WHERE id = $1 AND user_id = $2 AND status = 'pending'")
         .bind(id)
         .bind(user.id)
         .execute(&db)
@@ -119,7 +129,7 @@ pub async fn delete(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path
     if done.rows_affected() > 0 {
         return Ok(StatusCode::NO_CONTENT);
     }
-    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stories WHERE id = ? AND user_id = ?)")
+    let exists: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM stories WHERE id = $1 AND user_id = $2)")
         .bind(id)
         .bind(user.id)
         .fetch_one(&db)
@@ -127,15 +137,15 @@ pub async fn delete(State(db): State<SqlitePool>, user: AuthUser, Path(id): Path
     Err(if exists { ApiError(StatusCode::CONFLICT, "Truyện đã duyệt, không xóa được") } else { NOT_FOUND })
 }
 
-async fn load(db: &SqlitePool, user_id: i64, id: i64) -> Result<Option<Story>, ApiError> {
+async fn load(db: &PgPool, user_id: i64, id: i64) -> Result<Option<Story>, ApiError> {
     let row: Option<(String, String, String, String)> =
-        sqlx::query_as("SELECT title, topic, context, status FROM stories WHERE id = ? AND user_id = ?")
+        sqlx::query_as("SELECT title, topic, context, status FROM stories WHERE id = $1 AND user_id = $2")
             .bind(id)
             .bind(user_id)
             .fetch_optional(db)
             .await?;
     let Some((title, topic, context, status)) = row else { return Ok(None) };
-    let pages: Vec<(String, String)> = sqlx::query_as("SELECT sentence_type, text FROM story_pages WHERE story_id = ? ORDER BY position")
+    let pages: Vec<(String, String)> = sqlx::query_as("SELECT sentence_type, text FROM story_pages WHERE story_id = $1 ORDER BY position")
         .bind(id)
         .fetch_all(db)
         .await?;
@@ -158,9 +168,9 @@ fn type_key(t: SentenceType) -> &'static str {
     }
 }
 
-async fn insert(db: &SqlitePool, user_id: i64, topic: &str, context: &str, status: StoryStatus, pages: Vec<StoryPage>) -> Result<i64, ApiError> {
+async fn insert(db: &PgPool, user_id: i64, topic: &str, context: &str, status: StoryStatus, pages: Vec<StoryPage>) -> Result<i64, ApiError> {
     let mut tx = db.begin().await?;
-    let id: i64 = sqlx::query_scalar("INSERT INTO stories (user_id, title, topic, context, status) VALUES (?, ?, ?, ?, ?) RETURNING id")
+    let id: i64 = sqlx::query_scalar("INSERT INTO stories (user_id, title, topic, context, status) VALUES ($1, $2, $3, $4, $5) RETURNING id")
         .bind(user_id)
         .bind(topic)
         .bind(topic)
@@ -169,7 +179,7 @@ async fn insert(db: &SqlitePool, user_id: i64, topic: &str, context: &str, statu
         .fetch_one(&mut *tx)
         .await?;
     for (pos, page) in pages.into_iter().enumerate() {
-        sqlx::query("INSERT INTO story_pages (story_id, position, sentence_type, text) VALUES (?, ?, ?, ?)")
+        sqlx::query("INSERT INTO story_pages (story_id, position, sentence_type, text) VALUES ($1, $2, $3, $4)")
             .bind(id)
             .bind(pos as i64)
             .bind(type_key(page.sentence_type))
@@ -182,7 +192,7 @@ async fn insert(db: &SqlitePool, user_id: i64, topic: &str, context: &str, statu
 }
 
 /// Sample story from the design's theme, already approved, so a new child's shelf isn't empty.
-pub async fn seed(db: &SqlitePool, user_id: i64) -> Result<(), ApiError> {
+pub async fn seed(db: &PgPool, user_id: i64) -> Result<(), ApiError> {
     let (topic, context) = ("Đi cắt tóc cùng mẹ", "Mẹ và con cùng đến tiệm cắt tóc. Chú thợ cắt tóc rất hiền.");
     insert(db, user_id, topic, context, StoryStatus::Approved, draft_pages(topic, context)).await?;
     Ok(())

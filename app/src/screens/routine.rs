@@ -2,6 +2,7 @@
 use crate::auth::{self, use_auth};
 use crate::components::*;
 use crate::api;
+use crate::Route;
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
 use shared::{format_duration, Activity, EventKind, Period};
@@ -407,7 +408,7 @@ pub fn ActivityPreview(id: i64, step: usize) -> Element {
         div { class: "screen",
             div { class: "screen-body kid",
                 header { class: "kid-bar",
-                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| nav.go_back(), Icon { src: ICON_BACK, size: 20 } }
+                    button { class: "back-btn", "aria-label": "Quay lại", onclick: move |_| { nav.replace(Route::Home {}); }, Icon { src: ICON_BACK, size: 20 } }
                     h2 { "{a.name.to_uppercase()}" }
                     StarCount { stars: stars() }
                 }
